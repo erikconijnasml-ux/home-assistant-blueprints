@@ -1,0 +1,95 @@
+blueprint:
+  name: Humidity Jump Ventilator
+  description: >
+    Turn a ventilator on for a configurable duration (default: 30 minutes) when a Statistics helper measuring
+    humidity change crosses above a configurable threshold in percentage points.
+    Create the Statistics helper using your humidity sensor as its source and
+    Change as its statistic characteristic. Configure the detection period in
+    the helper's Max age setting (for example, 3 minutes), use a sufficiently
+    large Sampling size (for example, 1000), and disable Keep last sample.
+    The detection period is configured in the helper, not in this blueprint.
+    The humidity sensor must report frequently enough to provide multiple
+    readings within that period.
+    Only crossings from a valid numeric value at or below the threshold to a
+    value strictly above it start a run; invalid readings and recovery from
+    unknown or unavailable are ignored. Further crossings during the run are
+    ignored and do not extend the runtime. Another run requires a fresh
+    threshold crossing after the current run finishes.
+    The ventilator is turned off after the configured duration even if it was already on.
+    Avoid other automations controlling the same ventilator during a run.
+    Restarting Home Assistant or reloading automations interrupts the delay
+    and can leave the ventilator on; this blueprint does not provide
+    restart-safe shutdown.
+  domain: automation
+  input:
+    humidity_change_sensor:
+      name: Humidity Change Helper
+      description: >
+        A Statistics helper using the Change characteristic, not the original
+        humidity sensor. Set its Max age to your desired detection period.
+      selector:
+        entity:
+          domain: sensor
+          integration: statistics
+    rising_threshold:
+      name: Humidity Jump Threshold
+      description: >
+        Start the ventilator when humidity change crosses above this many
+        percentage points. For example, a rise from 55% to 61% is 6 percentage
+        points and exceeds the default threshold of 5.
+      default: 5
+      selector:
+        number:
+          min: 0.1
+          max: 100
+          step: 0.1
+          mode: box
+          unit_of_measurement: "percentage points"
+    ventilator_runtime:
+      name: Ventilator Runtime
+      description: How long to keep the ventilator on after a humidity jump.
+      default:
+        minutes: 30
+      selector:
+        duration:
+    ventilator_entity:
+      name: Ventilator Entity
+      description: The light, switch, or fan entity that controls the ventilator.
+      selector:
+        entity:
+          domain:
+            - light
+            - switch
+            - fan
+
+variables:
+  rising_threshold: !input rising_threshold
+
+trigger:
+  - platform: numeric_state
+    entity_id: !input humidity_change_sensor
+    above: !input rising_threshold
+
+condition:
+  # Numeric-state triggers can also fire when an unavailable sensor recovers.
+  # Require a genuine crossing from a valid reading instead.
+  - condition: template
+    value_template: >
+      {{ trigger.from_state is not none
+         and trigger.to_state is not none
+         and is_number(trigger.from_state.state)
+         and is_number(trigger.to_state.state)
+         and (trigger.from_state.state | float(0)) <= (rising_threshold | float)
+         and (trigger.to_state.state | float(0)) > (rising_threshold | float) }}
+
+action:
+  - service: homeassistant.turn_on
+    target:
+      entity_id: !input ventilator_entity
+  - delay: !input ventilator_runtime
+  - service: homeassistant.turn_off
+    target:
+      entity_id: !input ventilator_entity
+
+mode: single
+max_exceeded: silent

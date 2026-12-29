@@ -1,0 +1,150 @@
+blueprint:
+  name: Light by time of day with suspend and minimum level
+  description: "Set light by time of day, when switched on and while on. Fixed color and brightness table."
+  domain: automation
+  input:
+    light_entity:
+      name: Light entity
+      description: The light to control. Color temperature range is auto-detected.
+      selector:
+        entity:
+          domain: light
+    night_disable:
+      name: Suspend
+      description: Suspend continuous trigger between selected time
+      default: false
+      selector:
+        boolean:
+    start_disable:
+      name: Start disable time
+      description: Start time to disable continuous trigger
+      default: "17:00:00"
+      selector:
+        time:
+    end_disable:
+      name: End disable time
+      description: End time to disable continuous trigger
+      default: "01:00:00"
+      selector:
+        time:
+    minimum_brightness:
+      name: Minimum brightness
+      description: The brightness minimum. Some lights ignore very low values
+        and may turn on with full brightness instead!
+      default: 1
+      selector:
+        number:
+          min: 1.0
+          max: 255.0
+          step: 1.0
+          mode: slider
+
+variables:
+  minimum_brightness: !input "minimum_brightness"
+  night_disable: !input "night_disable"
+  light_entity: !input "light_entity"
+  start_disable: !input "start_disable"
+  end_disable: !input "end_disable"
+  brightness_list:
+    [
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      255,
+      255,
+      255,
+      255,
+      255,
+      255,
+      235,
+      214,
+      194,
+      173,
+      153,
+      132,
+      112,
+      91,
+      71,
+      50,
+      1,
+      1,
+      1,
+    ]
+  mired_list:
+    [
+      454,
+      454,
+      454,
+      454,
+      454,
+      454,
+      454,
+      156,
+      180,
+      204,
+      227,
+      251,
+      275,
+      293,
+      311,
+      329,
+      347,
+      365,
+      382,
+      400,
+      418,
+      436,
+      454,
+      454,
+      454,
+      454,
+    ]
+  hour_index: "{{now().hour}}"
+  hour_fraction: "{{now().minute / 60}}"
+  p1_br: "{{brightness_list[hour_index]}}"
+  p2_br: "{{brightness_list[hour_index + 1]}}"
+  brightness_calc: "{{[p1_br + (p2_br - p1_br) * hour_fraction, minimum_brightness]|max}}"
+  p1_tc: "{{mired_list[hour_index]}}"
+  p2_tc: "{{mired_list[hour_index + 1]}}"
+  color_temp_calc: "{{p1_tc + (p2_tc - p1_tc) * hour_fraction}}"
+  color_temp_kelvin: "{{ (1000000 / color_temp_calc) | round(0) }}"
+
+trigger:
+  - platform: time_pattern
+    seconds: "/15"
+  - platform: state
+    entity_id: !input "light_entity"
+    from: "off"
+    to: "on"
+
+condition:
+  - condition: and
+    conditions:
+      - condition: state
+        entity_id: !input "light_entity"
+        state: "on"
+      - condition: or
+        conditions:
+          - condition: not
+            conditions:
+              - condition: template
+                value_template: "{{not night_disable}}"
+              - condition: time
+                after: !input "start_disable"
+                before: !input "end_disable"
+          - condition: template
+            value_template: "{{not night_disable}}"
+
+action:
+  - service: light.turn_on
+    data:
+      brightness: "{{brightness_calc | int}}"
+      color_temp_kelvin: "{{color_temp_kelvin}}"
+      transition: 5
+    entity_id: !input "light_entity"
+mode: restart
+max_exceeded: silent

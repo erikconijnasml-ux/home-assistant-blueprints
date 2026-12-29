@@ -1,0 +1,102 @@
+blueprint:
+  name: Light Triggered Ventilator
+  description: >
+    This blueprint triggers when a specified light is turned on between two specified times.
+    It turns on a ventilator for 30 minutes and sets an input boolean to indicate that the ventilator is active.
+    The automation will only trigger once per day.
+  domain: automation
+  input:
+    light_entity:
+      name: Light Entity
+      description: The light that triggers the ventilator
+      selector:
+        entity:
+          domain: light
+    ventilator_entity:
+      name: Ventilator Entity
+      description: A switch that turns the fan on and off
+      selector:
+        entity:
+          domain: light
+    input_boolean_entity:
+      name: Input Boolean Entity
+      description: The input boolean to indicate if the ventilator is active
+      selector:
+        entity:
+          domain: input_boolean
+    last_triggered_datetime:
+      name: Last Triggered Datetime
+      description: An input_datetime to track the last time the automation was triggered
+      selector:
+        entity:
+          domain: input_datetime
+    start_time:
+      name: Start Time
+      description: The time to start monitoring the light
+      selector:
+        time: {}
+    end_time:
+      name: End Time
+      description: The time to stop monitoring the light
+      selector:
+        time: {}
+trigger:
+  # Trigger when the specified light is turned on
+  - platform: state
+    entity_id: !input "light_entity"
+    to: "on"
+condition: []
+action:
+  - variables:
+      last_triggered_entity: !input "last_triggered_datetime"
+      start_time: !input "start_time"
+      end_time: !input "end_time"
+      time_difference: >
+        {{
+          (strptime(end_time, '%H:%M:%S') - strptime(start_time, '%H:%M:%S')).seconds
+        }}
+      time_since_last_trigger: >
+        {{
+          (now().astimezone() - as_datetime(states(last_triggered_entity)).astimezone()).total_seconds()
+        }}
+  - choose:
+      - conditions:
+          # Ensure the light is turned on within the specified time range
+          - condition: template
+            value_template: >
+              {{
+                now().time() >= strptime(start_time, '%H:%M:%S').time() and
+                now().time() < strptime(end_time, '%H:%M:%S').time()
+              }}
+          # Ensure the automation triggers only once during the time range
+          - condition: template
+            value_template: >
+              {{
+                time_difference < time_since_last_trigger
+              }}
+        sequence:
+          # Turn on the ventilator
+          - service: light.turn_on
+            target:
+              entity_id: !input "ventilator_entity"
+          # Set the input boolean to indicate the ventilator is active
+          - service: input_boolean.turn_on
+            target:
+              entity_id: !input "input_boolean_entity"
+          # Update the last triggered datetime to the current time
+          - service: input_datetime.set_datetime
+            target:
+              entity_id: !input "last_triggered_datetime"
+            data:
+              datetime: "{{ now().strftime('%Y-%m-%d %H:%M:%S') }}"
+          # Wait for 30 minutes
+          - delay: "00:30:00"
+          # Turn off the ventilator
+          - service: light.turn_off
+            target:
+              entity_id: !input "ventilator_entity"
+          # Reset the input boolean to indicate the ventilator is no longer active
+          - service: input_boolean.turn_off
+            target:
+              entity_id: !input "input_boolean_entity"
+mode: single

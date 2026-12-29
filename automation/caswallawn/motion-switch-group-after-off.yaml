@@ -1,0 +1,194 @@
+blueprint:
+  name: Motion - Switch Group After Minimum Off Time
+  description: |
+    Turn a Switch Group helper on immediately when fresh motion is detected,
+    but only if every member switch was continuously off for at least the
+    selected duration before that motion event. Five minutes is the default.
+    The duration is an activation safeguard, not a delay after motion.
+
+    Only an off-to-on motion transition triggers activation. Motion that
+    arrives too early is ignored; reaching the minimum off time while motion
+    stays on does not activate anything. Another off-to-on transition is
+    required. Attribute updates and recovery from unknown/unavailable motion
+    do not trigger activation.
+
+    The helper must contain individual switches, not nested groups. Each
+    member is checked directly, regardless of the helper's All entities
+    setting. Missing, unknown, or unavailable members block activation and
+    are reported. Attribute-only switch updates do not reset the off time.
+
+    This blueprint only turns switches on. It never turns them off, toggles
+    them, waits, or schedules a retry. Leave shutdown to another automation.
+    No additional helpers are required.
+
+    Off history is based on Home Assistant's reported states, not physical
+    verification. It is not restart-persistent: after a restart, the full
+    duration must pass from the newly observed off states. Reloading only
+    this automation does not reset unchanged switch timestamps.
+    Test with a real or simulated motion transition, not Run actions, which
+    does not provide the required motion-trigger data.
+  domain: automation
+  homeassistant:
+    min_version: 2025.4.0
+  input:
+    motion_entity:
+      name: Motion sensor
+      description: A binary sensor whose on state means motion or presence.
+      default: binary_sensor.hal_hue_bridge_bewegingsgebied_woonkamer
+      selector:
+        entity:
+          domain: binary_sensor
+    switch_group:
+      name: Switch-group helper
+      description: A nonempty Switch Group helper containing individual switches.
+      default: switch.kerstverlichting
+      selector:
+        entity:
+          domain: switch
+    minimum_off_time:
+      name: Minimum continuous off time
+      description: >
+        Every member must already have been off for this long before motion.
+        Zero removes only the duration requirement; all members must still be off.
+      default:
+        minutes: 5
+      selector:
+        duration:
+          enable_day: true
+
+variables:
+  motion_entity: !input motion_entity
+  switch_group: !input switch_group
+  minimum_off_time: !input minimum_off_time
+
+trigger:
+  - platform: state
+    entity_id: !input motion_entity
+    from: "off"
+    to: "on"
+
+action:
+  - alias: Require a fresh motion trigger
+    if:
+      - condition: template
+        value_template: >
+          {{ trigger is not defined or trigger is not mapping
+             or trigger.get('platform') != 'state'
+             or trigger.get('entity_id') != motion_entity
+             or trigger.get('from_state') is none
+             or trigger.get('to_state') is none
+             or trigger.from_state.state != 'off'
+             or trigger.to_state.state != 'on' }}
+    then:
+      - stop: This blueprint requires an off-to-on motion trigger; do not use Run actions.
+        error: true
+  - alias: Validate the group selection and off duration
+    if:
+      - condition: template
+        value_template: >
+          {% set ns = namespace(valid=minimum_off_time is mapping) %}
+          {% if ns.valid %}
+            {% for unit, value in minimum_off_time.items() %}
+              {% if unit not in ['days', 'hours', 'minutes', 'seconds', 'milliseconds']
+                    or value is not number or not is_number(value) or value < 0 %}
+                {% set ns.valid = false %}
+              {% endif %}
+            {% endfor %}
+          {% endif %}
+          {{ not ns.valid or switch_group is not string
+             or not switch_group.startswith('switch.') }}
+    then:
+      - stop: Select a Switch Group helper and a duration with nonnegative numeric components.
+        error: true
+  - alias: Read timing and group membership
+    variables:
+      motion_timestamp: "{{ as_timestamp(trigger.to_state.last_changed) }}"
+      minimum_off_seconds: "{{ timedelta(**minimum_off_time).total_seconds() }}"
+      group_members: "{{ state_attr(switch_group, 'entity_id') }}"
+      group_state: "{{ states(switch_group) }}"
+  - alias: Require a nonempty Switch Group helper
+    if:
+      - condition: template
+        value_template: >
+          {{ group_members is not sequence or group_members is string
+             or group_members is mapping or group_members | count == 0 }}
+    then:
+      - stop: The selected switch must be a Switch Group helper with at least one member.
+        error: true
+  - alias: Snapshot every configured member without dropping missing switches
+    variables:
+      member_sample: >
+        {% set ns = namespace(readings=[], invalid_members=[], invalid_states=[]) %}
+        {% for member in group_members %}
+          {% if member is not string or not member.startswith('switch.') %}
+            {% set ns.invalid_members = ns.invalid_members + [member | string] %}
+          {% else %}
+            {% set entity = states[member] %}
+            {% if entity is none %}
+              {% set ns.invalid_states = ns.invalid_states + [member ~ ' (missing)'] %}
+            {% elif entity.attributes.get('entity_id') is not none %}
+              {% set ns.invalid_members = ns.invalid_members + [member ~ ' (nested group)'] %}
+            {% elif entity.state not in ['on', 'off'] %}
+              {% set ns.invalid_states = ns.invalid_states + [member ~ ' (' ~ entity.state ~ ')'] %}
+            {% else %}
+              {% set ns.readings = ns.readings
+                + [dict(entity_id=member, state=entity.state,
+                        changed=entity.last_changed.isoformat(),
+                        changed_at=as_timestamp(entity.last_changed))] %}
+            {% endif %}
+          {% endif %}
+        {% endfor %}
+        {{ dict(readings=ns.readings, invalid_members=ns.invalid_members,
+                invalid_states=ns.invalid_states) }}
+  - alias: Reject unsupported group membership
+    if:
+      - condition: template
+        value_template: "{{ member_sample.invalid_members | count > 0 }}"
+    then:
+      - stop: >
+          The group must contain individual switches, not nested groups or other
+          entity types. Invalid members: {{ member_sample.invalid_members | join(', ') }}.
+        error: true
+  - alias: Report states that cannot confirm the off interval
+    if:
+      - condition: template
+        value_template: >
+          {{ group_state not in ['on', 'off']
+             or member_sample.invalid_states | count > 0 }}
+    then:
+      - service: system_log.write
+        data:
+          level: warning
+          logger: blueprints.motion_switch_group_after_off
+          message: >
+            Blocking activation of {{ switch_group }} ({{ group_state }});
+            invalid member states: {{ member_sample.invalid_states | join(', ') }}.
+      - stop: Cannot confirm the switches are off; details are in the system log.
+        error: true
+  - alias: Require every switch to have been off long enough before motion
+    condition: template
+    value_template: >
+      {{ member_sample.readings | rejectattr('state', 'eq', 'off') | list | count == 0
+         and motion_timestamp
+             - (member_sample.readings | map(attribute='changed_at') | max)
+             >= minimum_off_seconds }}
+  - alias: Recheck membership and off timestamps immediately before activation
+    condition: template
+    value_template: >
+      {% set ns = namespace(unchanged=state_attr(switch_group, 'entity_id') == group_members
+                            and states(switch_group) in ['on', 'off']) %}
+      {% for reading in member_sample.readings %}
+        {% set entity = states[reading.entity_id] %}
+        {% if entity is none or entity.state != 'off'
+              or entity.attributes.get('entity_id') is not none
+              or entity.last_changed.isoformat() != reading.changed %}
+          {% set ns.unchanged = false %}
+        {% endif %}
+      {% endfor %}
+      {{ ns.unchanged }}
+  - alias: Turn on the switch group
+    service: switch.turn_on
+    target:
+      entity_id: !input switch_group
+
+mode: single

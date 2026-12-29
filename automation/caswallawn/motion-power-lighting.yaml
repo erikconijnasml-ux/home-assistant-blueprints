@@ -1,0 +1,430 @@
+blueprint:
+  name: Motion and Power Controlled Lighting
+  description: |
+    Turn lights on with motion, using the sum of the selected power sensors.
+    At or above the power threshold, use the high-power delay (30 minutes by
+    default), both day and night. Below the threshold, use the low-power delay
+    (1 minute by default) during the day; do not start a new run at night.
+    The default night window is 22:00 inclusive until 07:13 exclusive.
+
+    Lights stay on while motion is detected. The selected delay starts only
+    after motion clears, and renewed motion restarts it after motion clears
+    again. Only fresh motion selects a new delay; power or clock changes alone
+    do not activate lights or upgrade a low-power cycle.
+
+    Exception: during a high-power cycle, a valid combined reading below the
+    threshold immediately requests lights off with no transition, even while
+    motion remains active. There is no deliberate five-second wait. Actual
+    shutoff time also depends on sensor reporting and light responsiveness.
+    After shutoff, another off-to-on motion transition is required.
+
+    Power sensors must report numeric values in W or kW. Invalid readings block
+    new runs and are logged; during a run they preserve the last valid cycle
+    classification. An unavailable motion sensor does not count as absence.
+    Only on/off is controlled; brightness and color are left to other automations.
+    Switching all managed lights off manually ends the run.
+
+    No helpers are required. Restarting Home Assistant, reloading/changing this
+    automation, or stopping its actions loses the countdown AND high-power
+    classification/power-loss monitoring, and can leave lights on. This
+    blueprint does not provide restart-safe shutdown.
+  domain: automation
+  homeassistant:
+    min_version: 2025.4.0
+  input:
+    entities:
+      name: Sensors and lights
+      input:
+        motion_entity:
+          name: Motion sensor
+          description: A binary sensor whose on state means motion or presence.
+          default: binary_sensor.hal_hue_bridge_bewegingsgebied_computerkamer
+          selector:
+            entity:
+              domain: binary_sensor
+        power_entities:
+          name: Power sensors
+          description: The sum of these sensors is compared with the threshold.
+          default:
+            - sensor.pc_socket_power_corrected
+            - sensor.slaaf_socket_power_corrected_2
+          selector:
+            entity:
+              domain: sensor
+              multiple: true
+        light_entities:
+          name: Lights
+          description: One or more lights or light groups to manage.
+          selector:
+            entity:
+              domain: light
+              multiple: true
+    timing:
+      name: Power and timing
+      input:
+        power_threshold:
+          name: High-power threshold
+          description: Exactly this value counts as high power.
+          default: 60
+          selector:
+            number:
+              min: 0
+              max: 100000
+              step: 0.1
+              mode: box
+              unit_of_measurement: W
+        high_power_delay:
+          name: High-power delay
+          description: Delay after motion clears, shared by day and night.
+          default:
+            minutes: 30
+          selector:
+            duration:
+              enable_day: true
+        low_power_delay:
+          name: Low-power delay
+          description: Daytime delay after motion clears. Zero means immediate off.
+          default:
+            minutes: 1
+          selector:
+            duration:
+              enable_day: true
+        night_start:
+          name: Night starts
+          default: "22:00:00"
+          selector:
+            time:
+        night_end:
+          name: Night ends
+          default: "07:13:00"
+          selector:
+            time:
+    advanced:
+      name: Advanced settings
+      collapsed: true
+      input:
+        night_enabled:
+          name: Enable nighttime low-power restriction
+          description: Disable to allow the low-power delay at all times.
+          default: true
+          selector:
+            boolean:
+        preserve_already_on:
+          name: Preserve already-on lights
+          description: >
+            Exclude lights already on when a run starts from all control,
+            including forced power-loss shutoff. A light group is treated as
+            one entity. With this disabled, all selected lights are managed.
+          default: false
+          selector:
+            boolean:
+        additional_conditions:
+          name: Additional activation conditions
+          description: >
+            Checked only before a new run. These never block shutdown or
+            interrupt presence protection during an existing run.
+          default: []
+          selector:
+            condition:
+        diagnostic_logging:
+          name: Log cycle selections
+          description: Invalid sensor readings are always logged.
+          default: false
+          selector:
+            boolean:
+
+variables:
+  motion_entity: !input motion_entity
+  power_entities: !input power_entities
+  light_entities: !input light_entities
+  power_threshold: !input power_threshold
+  high_power_delay: !input high_power_delay
+  low_power_delay: !input low_power_delay
+  night_start: !input night_start
+  night_end: !input night_end
+  night_enabled: !input night_enabled
+  preserve_already_on: !input preserve_already_on
+  diagnostic_logging: !input diagnostic_logging
+
+trigger:
+  - platform: state
+    entity_id: !input motion_entity
+    from: "off"
+    to: "on"
+
+action:
+  - alias: Validate configuration
+    if:
+      - condition: template
+        value_template: >
+          {{ power_entities | count == 0
+             or light_entities | count == 0
+             or power_entities | unique | list | count != power_entities | count
+             or not is_number(power_threshold)
+             or power_threshold | float < 0
+             or timedelta(**high_power_delay).total_seconds() < 0
+             or timedelta(**low_power_delay).total_seconds() < 0
+             or (night_enabled and today_at(night_start) == today_at(night_end)) }}
+    then:
+      - stop: >
+          Select at least one light and one distinct power sensor, a
+          nonnegative threshold and delays, and different night start/end times.
+        error: true
+  - condition: and
+    conditions: !input additional_conditions
+  - alias: Initialize this lighting cycle
+    variables:
+      managed_lights: >
+        {% set ns = namespace(entities=[]) %}
+        {% for entity in light_entities | unique %}
+          {% if not preserve_already_on or not is_state(entity, 'on') %}
+            {% set ns.entities = ns.entities + [entity] %}
+          {% endif %}
+        {% endfor %}
+        {{ ns.entities }}
+      high_delay_seconds: "{{ timedelta(**high_power_delay).total_seconds() }}"
+      low_delay_seconds: "{{ timedelta(**low_power_delay).total_seconds() }}"
+      night_start_clock: "{{ today_at(night_start).strftime('%H:%M:%S') }}"
+      night_end_clock: "{{ today_at(night_end).strftime('%H:%M:%S') }}"
+      cycle_type: idle
+      selected_delay_seconds: 0
+      absence_started: null
+      previous_motion_state: "off"
+      previous_motion_changed: null
+      previous_invalid_power: []
+      motion_was_invalid: false
+      lights_seen_on: false
+  - if:
+      - condition: template
+        value_template: "{{ managed_lights | count == 0 }}"
+    then:
+      - stop: Already-on lights are preserved; no lights remain to manage.
+  - alias: Own one interruptible lighting cycle
+    repeat:
+      while:
+        - condition: template
+          value_template: "{{ true }}"
+      sequence:
+        - alias: Snapshot live states
+          variables:
+            motion_sample: >
+              {% set entity = states[motion_entity] %}
+              {{ dict(state=states(motion_entity),
+                      changed=entity.last_changed.isoformat() if entity is not none else none,
+                      changed_at=as_timestamp(entity.last_changed) if entity is not none else none) }}
+            power_sample: >
+              {% set ns = namespace(total=0, invalid=[], readings=[]) %}
+              {% for entity in power_entities %}
+                {% set reading = states(entity) %}
+                {% set unit = state_attr(entity, 'unit_of_measurement') %}
+                {% set ns.readings = ns.readings + [[entity, reading, unit]] %}
+                {% if not is_number(reading) or unit not in ['W', 'kW'] %}
+                  {% set ns.invalid = ns.invalid
+                    + [entity ~ ' (' ~ reading ~ ', unit ' ~ unit ~ ')'] %}
+                {% else %}
+                  {% set ns.total = ns.total
+                    + (reading | float) * (1000 if unit == 'kW' else 1) %}
+                {% endif %}
+              {% endfor %}
+              {{ dict(total=ns.total if ns.invalid | count == 0 else none,
+                      invalid=ns.invalid, readings=ns.readings) }}
+            light_sample: >
+              {% set ns = namespace(readings=[]) %}
+              {% for entity in managed_lights %}
+                {% set ns.readings = ns.readings + [[entity, states(entity)]] %}
+              {% endfor %}
+              {{ ns.readings }}
+        - alias: Power loss overrides presence and motion reclassification
+          if:
+            - condition: template
+              value_template: >
+                {{ cycle_type == 'high_power'
+                   and power_sample.total is not none
+                   and power_sample.total < power_threshold | float }}
+          then:
+            - service: light.turn_off
+              target:
+                entity_id: "{{ managed_lights }}"
+              data:
+                transition: 0
+            - stop: High-power cycle ended because combined power fell below the threshold.
+        - variables:
+            lights_seen_on: >
+              {{ lights_seen_on
+                 or light_sample | map(attribute=1) | select('eq', 'on') | list | count > 0 }}
+        - if:
+            - condition: template
+              value_template: >
+                {{ cycle_type != 'idle' and lights_seen_on
+                   and light_sample | map(attribute=1) | reject('eq', 'off') | list | count == 0 }}
+          then:
+            - stop: All managed lights were switched off.
+        - alias: Report invalid power without inventing a zero reading
+          if:
+            - condition: template
+              value_template: "{{ power_sample.invalid | count > 0 }}"
+          then:
+            - if:
+                - condition: template
+                  value_template: "{{ power_sample.invalid != previous_invalid_power }}"
+              then:
+                - service: system_log.write
+                  data:
+                    level: warning
+                    logger: blueprints.motion_power_lighting
+                    message: >
+                      Invalid power readings; {{ 'blocking activation' if cycle_type == 'idle'
+                      else 'retaining the existing lighting cycle' }}:
+                      {{ power_sample.invalid | join(', ') }}
+            - if:
+                - condition: template
+                  value_template: "{{ cycle_type == 'idle' }}"
+              then:
+                - stop: Cannot start lighting; invalid power readings are listed in the system log.
+                  error: true
+        - variables:
+            previous_invalid_power: "{{ power_sample.invalid }}"
+        - alias: Unknown motion is not confirmed absence
+          if:
+            - condition: template
+              value_template: "{{ motion_sample.state not in ['on', 'off'] }}"
+          then:
+            - if:
+                - condition: template
+                  value_template: "{{ not motion_was_invalid }}"
+              then:
+                - service: system_log.write
+                  data:
+                    level: warning
+                    logger: blueprints.motion_power_lighting
+                    message: >
+                      Motion sensor {{ motion_entity }} is {{ motion_sample.state }};
+                      {{ 'blocking activation' if cycle_type == 'idle' else
+                      'postponing absence-based shutoff until motion is confirmed clear' }}.
+            - if:
+                - condition: template
+                  value_template: "{{ cycle_type == 'idle' }}"
+              then:
+                - stop: Cannot start lighting; the motion sensor is not reporting on or off.
+                  error: true
+        - variables:
+            motion_was_invalid: "{{ motion_sample.state not in ['on', 'off'] }}"
+            fresh_motion: >
+              {{ cycle_type == 'idle'
+                 or (motion_sample.state == 'on'
+                     and motion_sample.changed != previous_motion_changed
+                     and previous_motion_state in ['on', 'off']) }}
+        - alias: Only fresh motion selects a cycle and delay
+          if:
+            - condition: template
+              value_template: "{{ fresh_motion and power_sample.total is not none }}"
+          then:
+            - variables:
+                starting_cycle: "{{ cycle_type == 'idle' }}"
+                motion_clock: >
+                  {{ as_local(trigger.to_state.last_changed
+                     if cycle_type == 'idle' else as_datetime(motion_sample.changed))
+                     .strftime('%H:%M:%S') }}
+            - variables:
+                is_night: >
+                  {{ night_enabled and
+                     ((night_start_clock <= motion_clock < night_end_clock)
+                      if night_start_clock < night_end_clock
+                      else (motion_clock >= night_start_clock or motion_clock < night_end_clock)) }}
+                high_power: "{{ power_sample.total >= power_threshold | float }}"
+            - choose:
+                - conditions:
+                    - condition: template
+                      value_template: "{{ high_power or not is_night }}"
+                  sequence:
+                    - variables:
+                        cycle_type: "{{ 'high_power' if high_power else 'low_power' }}"
+                        selected_delay_seconds: "{{ high_delay_seconds if high_power else low_delay_seconds }}"
+                    - if:
+                        - condition: template
+                          value_template: "{{ diagnostic_logging }}"
+                      then:
+                        - service: system_log.write
+                          data:
+                            level: info
+                            logger: blueprints.motion_power_lighting
+                            message: >
+                              Selected {{ cycle_type }} lighting at {{ power_sample.total }} W:
+                              {{ selected_delay_seconds }} seconds after motion clears.
+                    - if:
+                        - condition: template
+                          value_template: "{{ starting_cycle }}"
+                      then:
+                        - variables:
+                            lights_to_turn_on: >
+                              {{ light_sample | rejectattr(1, 'eq', 'on')
+                                 | map(attribute=0) | list }}
+                        - if:
+                            - condition: template
+                              value_template: "{{ lights_to_turn_on | count > 0 }}"
+                          then:
+                            - service: light.turn_on
+                              target:
+                                entity_id: "{{ lights_to_turn_on }}"
+                - conditions:
+                    - condition: template
+                      value_template: "{{ starting_cycle }}"
+                  sequence:
+                    - stop: Nighttime low-power motion does not start a lighting cycle.
+        - alias: Preserve the absence deadline across unrelated power updates
+          variables:
+            absence_started: >
+              {{ (absence_started if absence_started is not none else motion_sample.changed_at)
+                 if motion_sample.state == 'off' else none }}
+            previous_motion_state: "{{ motion_sample.state }}"
+            previous_motion_changed: "{{ motion_sample.changed }}"
+        - alias: Finish only after the full confirmed-absence delay
+          if:
+            - condition: template
+              value_template: >
+                {{ absence_started is not none
+                   and as_timestamp(now()) - absence_started >= selected_delay_seconds }}
+          then:
+            - if:
+                - condition: template
+                  value_template: >
+                    {{ is_state(motion_entity, 'off')
+                       and states[motion_entity].last_changed.isoformat() == motion_sample.changed }}
+              then:
+                - service: light.turn_off
+                  target:
+                    entity_id: "{{ managed_lights }}"
+                - stop: The post-motion delay has expired.
+        - alias: Wake on motion, power loss, invalid readings, or light changes
+          wait_template: >
+            {% set ns = namespace(changed=false, total=0, invalid=[]) %}
+            {% for entity in power_entities %}
+              {% set reading = states(entity) %}
+              {% set unit = state_attr(entity, 'unit_of_measurement') %}
+              {% if not is_number(reading) or unit not in ['W', 'kW'] %}
+                {% set ns.invalid = ns.invalid
+                  + [entity ~ ' (' ~ reading ~ ', unit ' ~ unit ~ ')'] %}
+              {% else %}
+                {% set ns.total = ns.total
+                  + (reading | float) * (1000 if unit == 'kW' else 1) %}
+              {% endif %}
+            {% endfor %}
+            {% for entity, reading in light_sample %}
+              {% if states(entity) != reading %}
+                {% set ns.changed = true %}
+              {% endif %}
+            {% endfor %}
+            {% set motion = states[motion_entity] %}
+            {{ ns.changed or ns.invalid != power_sample.invalid
+               or (cycle_type == 'high_power' and ns.invalid | count == 0
+                   and ns.total < power_threshold | float)
+               or states(motion_entity) != motion_sample.state
+               or (motion is not none and motion.last_changed.isoformat() != motion_sample.changed) }}
+          timeout:
+            seconds: >
+              {{ [0, selected_delay_seconds - (as_timestamp(now()) - absence_started)] | max
+                 if absence_started is not none else 3600 }}
+          continue_on_timeout: true
+
+mode: single
+max_exceeded: silent

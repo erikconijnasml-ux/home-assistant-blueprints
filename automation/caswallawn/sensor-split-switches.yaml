@@ -1,0 +1,64 @@
+blueprint:
+  name: Switches by Sensor pattern
+  description: "Set switches based on sensor pattern"
+  domain: automation
+  input:
+    motion_sensor_from:
+      name: Motion Sensor From
+      description: This sensor will trigger the turning on of the target entity.
+      selector:
+        entity:
+          filter:
+            domain: binary_sensor
+    motion_sensor_stairs:
+      name: Motion Sensor Stairs
+      description: This sensor will trigger the turning on of the target entity.
+      selector:
+        entity:
+          filter:
+            domain: binary_sensor
+    switch_entities:
+      name: Switch Entities
+      description: "The switches to control"
+      selector:              
+        entity:
+          multiple: true
+          filter:
+            domain: switch
+    switch_action:  
+      name: Switch Action 
+      description: "Choose whether to turn the switches on or off" 
+      selector: 
+        select: 
+          options: 
+            - "on"
+            - "off"
+
+variables:
+  motion_sensor_from: !input "motion_sensor_from"
+  motion_sensor_stairs: !input "motion_sensor_stairs"
+  switch_entities: !input "switch_entities"
+  switch_action: !input "switch_action"
+
+
+trigger:
+  - trigger: state
+    entity_id: !input "motion_sensor_from"
+    from: "off"
+    to: "on"
+
+action:
+  - wait_for_trigger:
+      trigger: state
+      entity_id: !input motion_sensor_stairs
+      from: "off"
+      to: "on"
+    timeout:
+      seconds: 5
+    continue_on_timeout: false
+  - service: switch.turn_{{ switch_action }}
+    target: 
+      entity_id: !input switch_entities
+
+mode: restart
+max_exceeded: silent

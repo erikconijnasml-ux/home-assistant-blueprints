@@ -1,0 +1,224 @@
+blueprint:
+  name: Light by time of day with Sensor, split light
+  description: "Set light by time of day, fixed presets"
+  domain: automation
+  input:
+    motion_sensor:
+      name: Motion Sensor
+      description: This sensor will trigger the turning on of the target entity.
+      selector:
+        entity:
+          domain: binary_sensor
+    no_motion_wait_early:
+      name: Wait time
+      description: Time to leave the light on after last motion is detected between 7 and 9.
+      default: 600
+      selector:
+        number:
+          min: 0
+          max: 3600
+          unit_of_measurement: seconds
+          mode: box
+    no_motion_wait:
+      name: Wait time
+      description: Time to leave the light on after last motion is detected.
+      default: 120
+      selector:
+        number:
+          min: 0
+          max: 3600
+          unit_of_measurement: seconds
+          mode: box
+    late_night:
+      name: Late night
+      description: Cutt of time for second light to not come on.
+      default: "23:00:00"
+      selector:
+        time:
+    light_entity_1:
+      name: Light entity
+      description: The light to control.
+      selector:
+        entity:
+          domain: light
+    light_entity_2:
+      name: Light entity
+      description: The light to control (disabled after 22:00).
+      selector:
+        entity:
+          domain: light
+    minimum_brightness:
+      name: Minimum brightness
+      description: The brightness minimum. Some lights ignore very low values
+        and may turn on with full brightness instead!
+      default: 1
+      selector:
+        number:
+          min: 1.0
+          max: 255.0
+          step: 1.0
+          mode: slider
+    start_of_day:
+      name: Start of day
+      description: Moment in the morning the day starts (must be before noon)
+      default: "07:30:00"
+      selector:
+        time:
+    end_of_day:
+      name: End of day
+      description: Moment in the evening the day ends
+      default: "23:00:00"
+      selector:
+        time:
+
+variables:
+  start_of_day: !input "start_of_day"
+  end_of_day: !input "end_of_day"
+  minimum_brightness: !input "minimum_brightness"
+  light_entity_1: !input "light_entity_1"
+  light_entity_2: !input "light_entity_2"
+  motion_sensor: !input "motion_sensor"
+  late_night: !input "late_night"
+  no_motion_wait: !input "no_motion_wait"
+  no_motion_wait_early: !input "no_motion_wait_early"
+  minutes_before_noon: "{{[(as_timestamp(today_at('12:00')) - as_timestamp(today_at(start_of_day)))/60, 0]|max|int}}"
+  minutes_after_noon: "{{[(as_timestamp(today_at(end_of_day)) - as_timestamp(today_at('12:00')))/60, 0]|max|int}}"
+  minutes_elasped_since_start: "{{[(as_timestamp(now()) - as_timestamp(today_at(start_of_day)))/60, 0]|max|int}}"
+  minutes_elasped_since_noon: "{{[(as_timestamp(now()) - as_timestamp(today_at('12:00')))/60, 0]|max|int}}"
+
+  color_temp_calc: >
+    {% if now() < today_at(start_of_day) %}
+      454
+    {% elif today_at(start_of_day) < now() <= today_at('12:00') %}
+      {{156 + ((minutes_elasped_since_start / minutes_before_noon) * 119)|int}}
+    {% elif today_at('12:00') < now() <= today_at(end_of_day) %}
+      {{275 + ((minutes_elasped_since_noon / minutes_after_noon) * 179)|int}}
+    {% else %}
+      454
+    {% endif %}
+  color_temp_kelvin: "{{ (1000000 / color_temp_calc) | round(0) }}"
+  brightness_calc: >
+    {% if now() < today_at(start_of_day) %}
+      {{[1, minimum_brightness]|max}}
+    {% elif today_at(start_of_day) < now() <= today_at('12:00') %}
+      255
+    {% elif today_at('12:00') < now() <= today_at(end_of_day) %}
+      {{[255 - ((minutes_elasped_since_noon / minutes_after_noon) * 254), minimum_brightness]|max|int}}
+    {% else %}
+      {{[1, minimum_brightness]|max}}
+    {% endif %}
+
+trigger:
+  - platform: state
+    entity_id: !input "motion_sensor"
+    from: "off"
+    to: "on"
+
+action:
+  - choose:
+      - conditions:
+        - condition: template
+          value_template: "{{state_attr(light_entity_1, 'min_color_temp_kelvin') is not none or state_attr(light_entity_2, 'min_color_temp_kelvin') is not none}}"
+        - condition: template
+          value_template: "{{today_at('07:00') <= now() < (today_at('09:00') if now().isoweekday() in [1, 2, 3, 4, 5]  else today_at('12:00'))}}"
+        sequence:
+          - service: light.turn_on
+            data:
+              brightness: "{{brightness_calc | int}}"
+              color_temp_kelvin: "{{color_temp_kelvin}}"
+              transition: 0.5
+            entity_id:
+              - !input "light_entity_1"
+              - !input "light_entity_2"
+          - wait_for_trigger:
+              platform: state
+              entity_id: !input motion_sensor
+              from: "on"
+              to: "off"
+          - delay: "{{no_motion_wait_early}}"
+          - service: light.turn_on
+            data:
+              brightness: 1
+              transition: 5
+            entity_id:
+              - !input "light_entity_1"
+              - !input "light_entity_2"
+          - delay: 10
+          - service: light.turn_off
+            entity_id:
+              - !input "light_entity_1"
+              - !input "light_entity_2"
+      - conditions:
+          - condition: template
+            value_template: "{{state_attr(light_entity_1, 'min_color_temp_kelvin') is not none or state_attr(light_entity_2, 'min_color_temp_kelvin') is not none}}"
+          - condition: time
+            after: "09:00"
+            before: !input "late_night"
+        sequence:
+          - service: light.turn_on
+            data:
+              brightness: "{{brightness_calc | int}}"
+              color_temp_kelvin: "{{color_temp_kelvin}}"
+              transition: 0.5
+            entity_id:
+              - !input "light_entity_1"
+              - !input "light_entity_2"
+          - wait_for_trigger:
+              platform: state
+              entity_id: !input motion_sensor
+              from: "on"
+              to: "off"
+          - delay: "{{no_motion_wait}}"
+          - service: light.turn_on
+            data:
+              brightness: 1
+              transition: 5
+            entity_id:
+              - !input "light_entity_1"
+              - !input "light_entity_2"
+          - delay: 10
+          - service: light.turn_off
+            entity_id:
+              - !input "light_entity_1"
+              - !input "light_entity_2"
+      - conditions:
+          - condition: template
+            value_template: "{{state_attr(light_entity_1, 'min_color_temp_kelvin') is not none}}"
+          - condition: time
+            after: !input "late_night"
+            before: "07:00"
+        sequence:
+          - service: light.turn_on
+            data:
+              brightness: "{{brightness_calc | int}}"
+              color_temp_kelvin: "{{color_temp_kelvin}}"
+              transition: 0.5
+            entity_id:
+              - !input "light_entity_1"
+          - wait_for_trigger:
+              platform: state
+              entity_id: !input motion_sensor
+              from: "on"
+              to: "off"
+          - delay: "{{no_motion_wait}}"
+          - service: light.turn_on
+            data:
+              brightness: 1
+              transition: 5
+            entity_id:
+              - !input "light_entity_1"
+          - delay: 10
+          - service: light.turn_off
+            entity_id:
+              - !input "light_entity_1"
+              - !input "light_entity_2"
+    default:
+      - service: light.turn_on
+        data:
+          brightness: "{{255}}"
+        entity_id:
+          - !input "light_entity_1"
+          - !input "light_entity_2"
+
+mode: restart
+max_exceeded: silent

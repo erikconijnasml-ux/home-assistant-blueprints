@@ -1,0 +1,260 @@
+blueprint:
+  name: Sensor Pair Lamp Control RGB and CW/WW
+  description: >
+    This blueprint triggers when either of two specified sensors changes state.
+    It controls two lamps: one RGB lamp and one CW/WW lamp, setting their brightness and color based on three configurable time zones.
+    The lamps remain on for a configurable duration.
+  domain: automation
+  input:
+    sensor_1:
+      name: Sensor 1
+      description: The first sensor that triggers the automation
+      selector:
+        entity:
+          domain: binary_sensor
+    sensor_2:
+      name: Sensor 2
+      description: The second sensor that triggers the automation
+      selector:
+        entity:
+          domain: binary_sensor
+    rgb_lamp:
+      name: RGB Lamp
+      description: The RGB lamp to control
+      selector:
+        entity:
+          domain: light
+    cw_ww_lamp:
+      name: CW/WW Lamp
+      description: The CW/WW lamp to control
+      selector:
+        entity:
+          domain: light
+    time_zone_1:
+      name: Time Zone 1
+      description: Start or the first time zone and end time of the forth time zone
+      selector:
+        time: {}
+    time_zone_2:
+      name: Time Zone 2
+      description: Start or the second time zone and end time of the first time zone
+      selector:
+        time: {}
+    time_zone_3:
+      name: Time Zone 3
+      description: Start or the third time zone and end time of the second time zone
+      selector:
+        time: {}
+    time_zone_4:
+      name: Time Zone 4
+      description: Start or the forth time zone and end time of the third time zone
+      selector:
+        time: {}
+    rgb_lamp_time_zone_1_brightness:
+      name: RGB Lamp Brightness (Time Zone 1)
+      description: Brightness for the RGB lamp during Time Zone 1
+      selector:
+        number:
+          min: 0
+          max: 255
+    rgb_lamp_time_zone_1_color:
+      name: RGB Lamp Color (Time Zone 1)
+      description: Color for the RGB lamp during Time Zone 1
+      selector:
+        color_rgb: {}
+    rgb_lamp_time_zone_2_brightness:
+      name: RGB Lamp Brightness (Time Zone 2)
+      description: Brightness for the RGB lamp during Time Zone 2
+      selector:
+        number:
+          min: 0
+          max: 255
+    rgb_lamp_time_zone_2_color:
+      name: RGB Lamp Color (Time Zone 2)
+      description: Color for the RGB lamp during Time Zone 2
+      selector:
+        color_rgb: {}
+    rgb_lamp_time_zone_3_brightness:
+      name: RGB Lamp Brightness (Time Zone 3)
+      description: Brightness for the RGB lamp during Time Zone 3
+      selector:
+        number:
+          min: 0
+          max: 255
+    rgb_lamp_time_zone_3_color:
+      name: RGB Lamp Color (Time Zone 3)
+      description: Color for the RGB lamp during Time Zone 3
+      selector:
+        color_rgb: {}
+    rgb_lamp_time_zone_4_brightness:
+      name: RGB Lamp Brightness (Time Zone 4)
+      description: Brightness for the RGB lamp during Time Zone 4
+      selector:
+        number:
+          min: 0
+          max: 255
+    rgb_lamp_time_zone_4_color:
+      name: RGB Lamp Color (Time Zone 4)
+      description: Color for the RGB lamp during Time Zone 4
+      selector:
+        color_rgb: {}
+    cw_ww_lamp_time_zone_1_brightness:
+      name: CW/WW Lamp Brightness (Time Zone 1)
+      description: Brightness for the CW/WW lamp during Time Zone 1
+      selector:
+        number:
+          min: 0
+          max: 255
+    cw_ww_lamp_time_zone_1_color_temp:
+      name: CW/WW Lamp Color Temperature (Time Zone 1)
+      description: Color temperature (Kelvin) for the CW/WW lamp during Time Zone 1
+      selector:
+        number:
+          min: 2000
+          max: 6500
+    cw_ww_lamp_time_zone_2_brightness:
+      name: CW/WW Lamp Brightness (Time Zone 2)
+      description: Brightness for the CW/WW lamp during Time Zone 2
+      selector:
+        number:
+          min: 0
+          max: 255
+    cw_ww_lamp_time_zone_2_color_temp:
+      name: CW/WW Lamp Color Temperature (Time Zone 2)
+      description: Color temperature (Kelvin) for the CW/WW lamp during Time Zone 2
+      selector:
+        number:
+          min: 2000
+          max: 6500
+    cw_ww_lamp_time_zone_3_brightness:
+      name: CW/WW Lamp Brightness (Time Zone 3)
+      description: Brightness for the CW/WW lamp during Time Zone 3
+      selector:
+        number:
+          min: 0
+          max: 255
+    cw_ww_lamp_time_zone_3_color_temp:
+      name: CW/WW Lamp Color Temperature (Time Zone 3)
+      description: Color temperature (Kelvin) for the CW/WW lamp during Time Zone 3
+      selector:
+        number:
+          min: 2000
+          max: 6500
+    cw_ww_lamp_time_zone_4_brightness:
+      name: CW/WW Lamp Brightness (Time Zone 4)
+      description: Brightness for the CW/WW lamp during Time Zone 4
+      selector:
+        number:
+          min: 0
+          max: 255
+    cw_ww_lamp_time_zone_4_color_temp:
+      name: CW/WW Lamp Color Temperature (Time Zone 4)
+      description: Color temperature (Kelvin) for the CW/WW lamp during Time Zone 4
+      selector:
+        number:
+          min: 2000
+          max: 6500
+    duration:
+      name: Lamp On Duration
+      description: Duration for which the lamps should stay on
+      default: "00:02:00"
+      selector:
+        time: {}
+trigger:
+  - platform: state
+    entity_id: !input "sensor_1"
+  - platform: state
+    entity_id: !input "sensor_2"
+condition: []
+action:
+  - choose:
+      - conditions:
+          - condition: time
+            after: !input "time_zone_1"
+            before: !input "time_zone_2"
+        sequence:
+          - service: light.turn_on
+            target:
+              entity_id: !input "rgb_lamp"
+            data:
+              brightness: !input "rgb_lamp_time_zone_1_brightness"
+              rgb_color: !input "rgb_lamp_time_zone_1_color"
+          - service: light.turn_on
+            target:
+              entity_id: !input "cw_ww_lamp"
+            data:
+              brightness: !input "cw_ww_lamp_time_zone_1_brightness"
+              color_temp_kelvin: !input "cw_ww_lamp_time_zone_1_color_temp"
+      - conditions:
+          - condition: time
+            after: !input "time_zone_2"
+            before: !input "time_zone_3"
+        sequence:
+          - service: light.turn_on
+            target:
+              entity_id: !input "rgb_lamp"
+            data:
+              brightness: !input "rgb_lamp_time_zone_2_brightness"
+              rgb_color: !input "rgb_lamp_time_zone_2_color"
+          - service: light.turn_on
+            target:
+              entity_id: !input "cw_ww_lamp"
+            data:
+              brightness: !input "cw_ww_lamp_time_zone_2_brightness"
+              color_temp_kelvin: !input "cw_ww_lamp_time_zone_2_color_temp"
+      - conditions:
+          - condition: time
+            after: !input "time_zone_3"
+            before: !input "time_zone_4"
+        sequence:
+          - service: light.turn_on
+            target:
+              entity_id: !input "rgb_lamp"
+            data:
+              brightness: !input "rgb_lamp_time_zone_3_brightness"
+              rgb_color: !input "rgb_lamp_time_zone_3_color"
+          - service: light.turn_on
+            target:
+              entity_id: !input "cw_ww_lamp"
+            data:
+              brightness: !input "cw_ww_lamp_time_zone_3_brightness"
+              color_temp_kelvin: !input "cw_ww_lamp_time_zone_3_color_temp"
+      - conditions:
+          - condition: time
+            after: !input "time_zone_4"
+        sequence:
+          - service: light.turn_on
+            target:
+              entity_id: !input "rgb_lamp"
+            data:
+              brightness: !input "rgb_lamp_time_zone_4_brightness"
+              rgb_color: !input "rgb_lamp_time_zone_4_color"
+          - service: light.turn_on
+            target:
+              entity_id: !input "cw_ww_lamp"
+            data:
+              brightness: !input "cw_ww_lamp_time_zone_4_brightness"
+              color_temp_kelvin: !input "cw_ww_lamp_time_zone_4_color_temp"
+      - conditions:
+          - condition: time
+            before: !input "time_zone_1"
+        sequence:
+          - service: light.turn_on
+            target:
+              entity_id: !input "rgb_lamp"
+            data:
+              brightness: !input "rgb_lamp_time_zone_4_brightness"
+              rgb_color: !input "rgb_lamp_time_zone_4_color"
+          - service: light.turn_on
+            target:
+              entity_id: !input "cw_ww_lamp"
+            data:
+              brightness: !input "cw_ww_lamp_time_zone_4_brightness"
+              color_temp_kelvin: !input "cw_ww_lamp_time_zone_4_color_temp"
+  - delay: !input "duration"
+  - service: light.turn_off
+    target:
+      entity_id:
+        - !input "rgb_lamp"
+        - !input "cw_ww_lamp"
+mode: restart

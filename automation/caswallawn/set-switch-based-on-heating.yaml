@@ -1,0 +1,42 @@
+blueprint:
+  name: Heating switch
+  description: "Automate the bedroom fan floor or pump based on the heating sensor."
+  domain: automation
+  input:
+    switch_entity:
+      name: Switch Entity
+      description: "The switch to control"
+      selector:
+        entity:
+          filter:
+            domain: switch
+    sensor_entity:
+      name: Sensor Entity
+      description: "The heating sensor to monitor."
+      selector:
+        entity:
+          filter:
+            domain: sensor
+
+triggers:
+  - trigger: state
+    entity_id: !input sensor_entity
+
+condition: []
+
+action:
+  - choose:
+      - conditions:
+          - condition: numeric_state
+            entity_id: !input sensor_entity
+            above: 0
+        sequence:
+          - service: switch.turn_on
+            target:
+              entity_id: !input switch_entity
+    default:
+      - service: switch.turn_off
+        target:
+          entity_id: !input switch_entity
+
+mode: single

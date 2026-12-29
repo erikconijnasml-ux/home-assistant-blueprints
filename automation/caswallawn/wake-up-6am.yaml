@@ -1,0 +1,216 @@
+blueprint:
+  name: Wake-up light alarm with sunrise effect 6am
+  description:
+    "A wake-up light alarm with a brightness and color temperature sunrise
+    effect. "
+  domain: automation
+  input:
+    light_entity:
+      name: Wake-up light entity
+      description:
+        The light to control. Turning it off during the sunrise will keep
+        it off. Color temperature range is auto-detected.
+      selector:
+        entity:
+          domain: light
+    time_sensor:
+      name: Wake up time
+      description: |
+        An input_datetime entity representing the next alarm time. This must have
+        a device_class of 'timestamp'. Set to 'none' if no alarm is configured. This
+        denotes the time to end the sunrise effect. The light will fully on
+      default: none
+      selector:
+        entity:
+          domain: input_datetime
+    # manual_time:
+    #   name: Manual alarm time
+    #   description: "DEPRECATED Time to trigger alarm every day if timestamp sensor is not set."
+    #   default: "7:15:00"
+    #   selector:
+    #     time:
+    check_entity:
+      name: Additional entity to check before sunrise is triggered
+      description:
+        If set, checks if entity is 'on' or 'home' before triggering. Use
+        e.g. a (workday) sensor, device_tracker or person entity.
+      default: none
+      selector:
+        entity:
+          domain: device_tracker
+    sunrise_duration:
+      name: Sunrise duration
+      description:
+        The sunrise will start the configured number of minutes before
+        the Wake up time.
+      default: 30
+      selector:
+        number:
+          min: 5.0
+          max: 60.0
+          step: 5.0
+          unit_of_measurement: min
+          mode: slider
+    start_brightness:
+      name: Minimum brightness
+      description:
+        The brightness to start with. Some lights ignore very low values
+        and may turn on with full brightness instead!
+      default: 1
+      selector:
+        number:
+          min: 1.0
+          max: 255.0
+          step: 1.0
+          mode: slider
+    end_brightness:
+      name: Maximum brightness
+      description:
+        The brightness will be transitioned from the minimum to the configured
+        value.
+      default: 254
+      selector:
+        number:
+          min: 5.0
+          max: 255.0
+          step: 1.0
+          mode: slider
+    # min_color_temp_kelvin:
+    #   name: Minimum color temperature (Kelvin)
+    #   description: "The minimum color temperature to use in Kelvin. (0: lowest supported)"
+    #   default: 0
+    #   selector:
+    #     number:
+    #       min: 0.0
+    #       max: 6500.0
+    #       step: 100.0
+    #       mode: slider
+    #       unit_of_measurement: K
+variables:
+  light_entity: !input "light_entity"
+  getup_time: !input "time_sensor"
+  # getup_time_stamp: "{{ as_timestamp(states(getup_time))}}"
+  sunrise_duration_min: !input "sunrise_duration"
+  start_brightness: !input "start_brightness"
+  end_brightness: !input "end_brightness"
+  range_brightness: "{{float(end_brightness)-float(start_brightness)}}"
+  #   # manual_time: !input "manual_time"
+  sunrise_duration_sec: "{{float(sunrise_duration_min) * 60}}"
+  min_color_temp_kelvin: "{{state_attr(light_entity, 'min_color_temp_kelvin')}}"
+  start_color_temp_kelvin: "{{state_attr(light_entity, 'min_color_temp_kelvin')}}"
+  end_color_temp_kelvin: "{{state_attr(light_entity, 'max_color_temp_kelvin')}}"
+  tick_time: "{{float(sunrise_duration_sec) / float(range_brightness)}}"
+  presence_sensor: !input "check_entity"
+
+  # sunrise_start_time: >
+  #   {{ (states(getup_time) | as_datetime | as_timestamp) - (float(sunrise_duration_min) * 60) }}
+  # sunrise_start_time: >
+  #   {{ as_timestamp((states(getup_time))) - (float(sunrise_duration_min) * 60) }}
+
+# trigger:
+#   - platform: template
+#     value_template: >
+#       {{ now() >= today_at(states(getup_time)) - timedelta(minutes=sunrise_duration) }}
+# trigger:
+#   - platform: template
+#     value_template: >
+#       {{ now().timestamp()  >= (as_timestamp(today_at(getup_time)) - sunrise_duration_sec)}}
+# trigger:
+#   - platform: template
+#     value_template: >
+#       {{ states("!input time_sensor") is not none and
+#       now().timestamp() >= (as_timestamp(states("!input time_sensor")) - ('!input "sunrise_duration"' * 60)) }}
+
+# trigger:
+#   - platform: template
+#     value_template: >
+#       {{ (as_timestamp(today_at("06:45:00")) - 1) <= now().timestamp() <= (as_timestamp(today_at("06:45:00")) + 1)
+#       and now().isoweekday() not in [6, 7] }}
+trigger:
+  - platform: time
+    at: "05:45"
+
+condition:
+  - condition: template
+    value_template: >
+      {{ now().isoweekday() not in [6, 7] }}
+
+action:
+  - variables:
+      sunrise_duration_sec: "{{float(sunrise_duration_min) * 60}}"
+      sunrise_start_time: >
+        {{ as_timestamp(today_at(states(getup_time))) - sunrise_duration_sec}}
+      getup_time_stamp: "{{ as_timestamp(today_at(states(getup_time)))}}"
+      now_time: "{{ as_timestamp(now()) }}"
+  - condition: template
+    value_template: "{{states(presence_sensor) in ['unknown', 'on', 'home']}}"
+  # - condition: template
+  #   value_template: >
+  #     value_template: "{{0 < sunrise_start_time - as_timestamp(now()) <= float(sunrise_duration_sec)}}"
+
+  # {{ 0 < ((states('!input time_sensor') | as_datetime | as_timestamp) - (float(!input "sunrise_duration") * 60)) - as_timestamp(now()) <= float(!input "sunrise_duration") * 60 }}
+  - choose:
+      - conditions:
+          - condition: template
+            value_template: "{{state_attr(light_entity, 'min_color_temp_kelvin') is not none}}"
+        sequence:
+          - service: light.turn_on
+            data:
+              brightness: "{{start_brightness}}"
+              color_temp_kelvin: "{{start_color_temp_kelvin}}"
+            entity_id: !input "light_entity"
+    default:
+      - service: light.turn_on
+        data:
+          brightness: "{{start_brightness}}"
+        entity_id: !input "light_entity"
+  - repeat:
+      while:
+        - condition: template
+          value_template: "{{ sunrise_start_time <= as_timestamp(now()) and as_timestamp(now()) <= getup_time_stamp }}"
+      # value_template: "{{0 < getup_time_stamp - as_timestamp(now()) <= float(sunrise_duration_sec)}}"
+      sequence:
+        - variables:
+            now_time: >
+              {{ as_timestamp(now()) }}
+            elapsed_time: >
+              {{now_time - sunrise_start_time}}
+            level: >
+              {{ (float(elapsed_time) / float(sunrise_duration_sec)) * float(range_brightness) + float(start_brightness)}}
+            brightness: >
+              {{ 0.1 * 10 ** (((float(level) - 1) / (253)) * 3 )}}
+            current_brightness: >
+              {{ (
+                float(brightness) / 100 * (float(range_brightness) + 1)
+              ) | int + (
+                (float(brightness) / 100 * (float(range_brightness) + 1)) % 1 > 0
+              ) | int }}
+            current_color_temp_kelvin: >
+              {{ (
+                float(start_color_temp_kelvin) +
+                (
+                  (float(end_color_temp_kelvin) - float(start_color_temp_kelvin)) *
+                  (
+                    float(elapsed_time) /
+                    float(sunrise_duration_sec)
+                  )
+                )
+              ) | int }}
+        - delay: "{{tick_time}}"
+        - choose:
+            - conditions:
+                - condition: template
+                  value_template: "{{state_attr(light_entity, 'min_color_temp_kelvin') is not none}}"
+              sequence:
+                - service: light.turn_on
+                  data:
+                    brightness: "{{ current_brightness }}"
+                    color_temp_kelvin: "{{ current_color_temp_kelvin }}"
+                  entity_id: !input "light_entity"
+          default:
+            - service: light.turn_on
+              data:
+                brightness: 254
+              entity_id: !input "light_entity"
+mode: single
+max_exceeded: silent

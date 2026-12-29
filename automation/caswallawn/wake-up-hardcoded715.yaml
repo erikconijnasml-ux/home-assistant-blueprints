@@ -1,0 +1,103 @@
+blueprint:
+  name: Wake-up light alarm - Hardcoded 06:45
+  description: "Starts exactly at 06:45 for a 30-minute sunrise transition (ends at 07:15)."
+  domain: automation
+  input:
+    light_entity:
+      name: Wake-up light entity
+      selector:
+        entity:
+          domain: light
+    check_entity:
+      name: If set, checks if entity is 'Home' before triggering.
+      default: none
+      selector:
+        entity:
+          domain: device_tracker
+    start_brightness:
+      name: Minimum brightness
+      default: 1
+      selector:
+        number:
+          min: 1.0
+          max: 255.0
+          step: 1.0
+    end_brightness:
+      name: Maximum brightness
+      default: 255
+      selector:
+        number:
+          min: 5.0
+          max: 255.0
+          step: 1.0
+
+variables:
+  light_entity: !input "light_entity"
+  start_brightness: !input "start_brightness"
+  end_brightness: !input "end_brightness"
+  range_brightness: "{{ (end_brightness | float(255)) - (start_brightness | float(1)) }}"
+  sunrise_duration_sec: 1800
+  sunrise_start_time_str: "06:45:00"
+  # Fetching bulb limits or defaulting to warm/cool
+  start_color_temp_kelvin: "{{ state_attr(light_entity, 'min_color_temp_kelvin') | default(2000, true) }}"
+  end_color_temp_kelvin: "{{ state_attr(light_entity, 'max_color_temp_kelvin') | default(6500, true) }}"
+  presence_sensor: !input "check_entity"
+
+trigger:
+  - platform: time
+    at: "06:45:00"
+
+condition:
+  - condition: template
+    value_template: "{{ now().isoweekday() not in [6, 7] }}"
+  - condition: template
+    value_template: "{{ presence_sensor == 'none' or states(presence_sensor) in ['home', 'Home'] }}"
+
+action:
+  # Initial turn on at minimums
+  - service: light.turn_on
+    data:
+      brightness: "{{ start_brightness }}"
+      color_temp_kelvin: "{{ start_color_temp_kelvin }}"
+    target:
+      entity_id: !input "light_entity"
+
+  - repeat:
+      while:
+        - condition: template
+          value_template: "{{ (as_timestamp(now()) - as_timestamp(today_at(sunrise_start_time_str))) <= sunrise_duration_sec }}"
+        - condition: template
+          value_template: "{{ states(light_entity) == 'on' }}"
+      sequence:
+        - variables:
+            # 1. Calculate time progress
+            elapsed_time: "{{ as_timestamp(now()) - as_timestamp(today_at(sunrise_start_time_str)) }}"
+            progress: "{{ (elapsed_time / sunrise_duration_sec) | clamp(0.0, 1.0) }}"
+            
+            # 2. Exponential Brightness Math
+            level: "{{ (progress * 253) + 1 }}"
+            brightness_pct: "{{ 0.1 * 10 ** (((level | float - 1) / 253) * 3) }}"
+            
+            # 3. Final outputs
+            current_brightness: "{{ ((brightness_pct / 100) * range_brightness + start_brightness) | int | clamp(1, 255) }}"
+            current_color_temp_kelvin: "{{ (start_color_temp_kelvin + ((end_color_temp_kelvin - start_color_temp_kelvin) * progress)) | int }}"
+
+        - service: light.turn_on
+          data:
+            brightness: "{{ current_brightness }}"
+            color_temp_kelvin: "{{ current_color_temp_kelvin }}"
+          target:
+            entity_id: !input "light_entity"
+        
+        - delay: 5
+
+  # Ensure target state is reached at 07:15
+  - service: light.turn_on
+    data:
+      brightness: !input "end_brightness"
+      color_temp_kelvin: "{{ end_color_temp_kelvin }}"
+    target:
+      entity_id: !input "light_entity"
+
+mode: single
+max_exceeded: silent

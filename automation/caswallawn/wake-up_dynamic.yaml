@@ -1,0 +1,134 @@
+blueprint:
+  name: Wake-up light alarm - Variable Time and Duration
+  description: "Starts at the selected time and transitions over a configurable duration."
+  domain: automation
+  input:
+    light_entity:
+      name: Wake-up light entity
+      selector:
+        entity:
+          domain: light
+    alarm_time_entity:
+      name: Alarm Start Time
+      description: "The input_datetime entity (Time only) that triggers the sunrise."
+      selector:
+        entity:
+          domain: input_datetime
+    sunrise_duration:
+      name: Sunrise duration
+      description: "How many minutes the transition should last."
+      default: 30
+      selector:
+        number:
+          min: 5.0
+          max: 60.0
+          step: 1.0
+          unit_of_measurement: min
+          mode: slider
+    check_entity:
+      name: Presence Sensor
+      description: "Checks if entity is 'home' before triggering."
+      default: none
+      selector:
+        entity:
+          domain: device_tracker
+    start_brightness:
+      name: Minimum brightness
+      default: 1
+      selector:
+        number:
+          min: 1.0
+          max: 255.0
+          step: 1.0
+    end_brightness:
+      name: Maximum brightness
+      default: 255
+      selector:
+        number:
+          min: 5.0
+          max: 255.0
+          step: 1.0
+
+variables:
+  light_entity: !input light_entity
+  alarm_time_entity: !input alarm_time_entity
+  duration_input: !input sunrise_duration
+  start_brightness: !input start_brightness
+  end_brightness: !input end_brightness
+  range_brightness: "{{ (end_brightness | float(255)) - (start_brightness | float(1)) }}"
+  sunrise_duration_sec: "{{ (duration_input | float(30)) * 60 }}"
+  sunrise_start_time_str: "{{ states(alarm_time_entity) }}"
+  start_color_temp_kelvin: "{{ state_attr(light_entity, 'min_color_temp_kelvin') | default(2000, true) }}"
+  end_color_temp_kelvin: "{{ state_attr(light_entity, 'max_color_temp_kelvin') | default(6500, true) }}"
+  presence_sensor: !input check_entity
+
+trigger:
+  - platform: time
+    at: !input alarm_time_entity
+
+condition:
+  - condition: template
+    value_template: "{{ now().isoweekday() not in [6, 7] }}"
+  - condition: template
+    value_template: "{{ presence_sensor == 'none' or states(presence_sensor) in ['home', 'Home', 'unknown'] }}"
+
+action:
+  - choose:
+      - conditions:
+          - condition: template
+            value_template: "{{ start_brightness | float >= end_brightness | float }}"
+        sequence:
+          - service: system_log.write
+            data:
+              level: warning
+              logger: blueprints.wake_up_light
+              message: "Aborted: Min brightness ({{ start_brightness }}) >= Max ({{ end_brightness }})."
+          - stop: "Invalid brightness range"
+
+  - service: light.turn_on
+    data:
+      brightness: "{{ start_brightness }}"
+      color_temp_kelvin: "{{ start_color_temp_kelvin }}"
+    target:
+      entity_id: !input light_entity
+
+  # Allow slow devices to report their new on state before the repeat guard runs.
+  - delay: 2
+
+  - repeat:
+      while:
+        - condition: template
+          value_template: "{{ (as_timestamp(now()) - as_timestamp(today_at(sunrise_start_time_str))) <= sunrise_duration_sec }}"
+        - condition: template
+          value_template: "{{ states(light_entity) == 'on' }}"
+      sequence:
+        - variables:
+            elapsed_time: "{{ as_timestamp(now()) - as_timestamp(today_at(sunrise_start_time_str)) }}"
+            progress: "{{ (elapsed_time / sunrise_duration_sec) | clamp(0.0, 1.0) }}"
+            level: "{{ (progress * 253) + 1 }}"
+            brightness_pct: "{{ 0.1 * 10 ** (((level | float - 1) / 253) * 3) }}"
+            current_brightness: "{{ ((brightness_pct / 100) * range_brightness + start_brightness) | int | clamp(1, 255) }}"
+            # current_color_temp_kelvin: "{{ (start_color_temp_kelvin + ((end_color_temp_kelvin - start_color_temp_kelvin) * progress)) | int }}"
+            # --- APPLY TO KELVIN (Exponential) ---
+            # We use the same 'brightness_pct' (0.1 to 100) to scale the Kelvin range
+            range_kelvin: "{{ end_color_temp_kelvin - start_color_temp_kelvin }}"
+            current_color_temp_kelvin: "{{ (start_color_temp_kelvin + (range_kelvin * (brightness_pct / 100))) | int }}"
+
+        - service: light.turn_on
+          data:
+            brightness: "{{ current_brightness }}"
+            color_temp_kelvin: "{{ current_color_temp_kelvin }}"
+          target:
+            entity_id: !input light_entity
+        
+        - delay: 5
+
+  - service: light.turn_on
+    data:
+      brightness: !input end_brightness
+      color_temp_kelvin: "{{ end_color_temp_kelvin }}"
+    target:
+      entity_id: !input light_entity
+
+mode: single
+max_exceeded: silent
